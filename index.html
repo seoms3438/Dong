@@ -2485,7 +2485,7 @@ document.getElementById('addrInput').addEventListener('keydown', e => {
   document.addEventListener('wheel', function(e){ if(active && e.ctrlKey) e.preventDefault(); }, {passive: false});
 
   /* 뒤로가기: 브라우저는 '터치 없이 쌓은' 기록을 건너뛰어 버려요. 그래서 터치할 때마다 기록을 여러 겹 쌓아두고,
-     뒤로가기를 눌러도 제자리에 머물게 해요. 나가려는 시도에는 확인창(beforeunload)도 한 번 더 걸어요. */
+     뒤로가기를 눌러도 제자리에 머물게 해요. */
   var TRAP_MIN = 20, TRAP_MAX = 40, curN = 0, pushLog = [], reloading = false;
   function pushTrap(){
     var now = Date.now();
@@ -2496,13 +2496,12 @@ document.getElementById('addrInput').addEventListener('keydown', e => {
   }
   function fillTrap(){ var g = 0; while(curN < TRAP_MIN && g++ < TRAP_MIN){ if(!pushTrap()) break; } }
   try{ history.replaceState({kioskBase: 1, n: 0}, '', location.href); }catch(_){}
-  fillTrap();
+  /* 일부러 여기서는 쌓지 않아요: 사람이 터치하기 전에 쌓은 기록은 브라우저가 건너뛰어 버려요. 첫 터치 때 쌓아요. */
   window.addEventListener('popstate', function(e){                // 뒤로가기를 눌러도 제자리 (연타해도 20겹 이상 남게 보충)
     if(!active) return;
     curN = (e.state && e.state.kiosk && e.state.n) ? e.state.n : 0;
     fillTrap();
   });
-  window.addEventListener('beforeunload', function(e){ if(!active || reloading) return; e.preventDefault(); e.returnValue = ''; });
 
   /* ---------- 1. 첫 터치 → 전체화면 / 풀린 뒤 터치 → 다시 전체화면 ---------- */
   var lastGesturePush = 0;
@@ -2511,6 +2510,7 @@ document.getElementById('addrInput').addEventListener('keydown', e => {
     if(e.target && e.target.id === 'kioskCorner') return;   // 선생님 숨은 버튼은 전체화면 요청에서 제외
     enterFs();
     lockWake();
+    fillTrap();                                               // 터치 순간에 최소 20겹을 채워요 (이때 쌓은 기록은 건너뛰어지지 않아요)
     var nowG = Date.now();
     if(curN < TRAP_MAX && nowG - lastGesturePush > 300){      // 터치 순간에 쌓은 기록만 '진짜'로 인정돼서, 터치할 때마다 한 겹씩 더 쌓아요
       lastGesturePush = nowG; pushTrap();
