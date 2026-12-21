@@ -2486,28 +2486,34 @@ document.getElementById('addrInput').addEventListener('keydown', e => {
 
   /* 뒤로가기: 브라우저는 '터치 없이 쌓은' 기록을 건너뛰어 버려요. 그래서 터치할 때마다 기록을 여러 겹 쌓아두고,
      뒤로가기를 눌러도 제자리에 머물게 해요. 나가려는 시도에는 확인창(beforeunload)도 한 번 더 걸어요. */
-  var trapCount = 0;
-  function pushTrap(){ try{ history.pushState({kiosk: 1}, '', location.href); trapCount++; }catch(_){} }
-  try{ history.replaceState({kioskBase: 1}, '', location.href); }catch(_){}
-  pushTrap();
-  window.addEventListener('popstate', function(e){                              // 뒤로가기를 눌러도 제자리
+  var TRAP_MIN = 20, TRAP_MAX = 40, curN = 0, pushLog = [], reloading = false;
+  function pushTrap(){
+    var now = Date.now();
+    pushLog = pushLog.filter(function(t){ return now - t < 10000; });
+    if(pushLog.length >= 150) return false;                       // 브라우저의 '기록 과다 사용' 차단(10초에 200번)을 피해요
+    try{ history.pushState({kiosk: 1, n: curN + 1}, '', location.href); curN++; pushLog.push(now); return true; }
+    catch(_){ return false; }
+  }
+  function fillTrap(){ var g = 0; while(curN < TRAP_MIN && g++ < TRAP_MIN){ if(!pushTrap()) break; } }
+  try{ history.replaceState({kioskBase: 1, n: 0}, '', location.href); }catch(_){}
+  fillTrap();
+  window.addEventListener('popstate', function(e){                // 뒤로가기를 눌러도 제자리 (연타해도 20겹 이상 남게 보충)
     if(!active) return;
-    var onTrap = !!(e.state && e.state.kiosk);
-    if(onTrap){ pushTrap(); return; }                                           // 아직 쌓아둔 기록 위 → 한 겹 보충
-    try{ history.go(1); }catch(_){}                                             // 맨 아래까지 내려왔다면 바로 앞으로 되돌려요
-    setTimeout(function(){ if(active && !(history.state && history.state.kiosk)) pushTrap(); }, 80);
+    curN = (e.state && e.state.kiosk && e.state.n) ? e.state.n : 0;
+    fillTrap();
   });
-  window.addEventListener('beforeunload', function(e){ if(!active) return; e.preventDefault(); e.returnValue = ''; });
+  window.addEventListener('beforeunload', function(e){ if(!active || reloading) return; e.preventDefault(); e.returnValue = ''; });
 
   /* ---------- 1. 첫 터치 → 전체화면 / 풀린 뒤 터치 → 다시 전체화면 ---------- */
+  var lastGesturePush = 0;
   function onGesture(e){
     if(!active) return;
     if(e.target && e.target.id === 'kioskCorner') return;   // 선생님 숨은 버튼은 전체화면 요청에서 제외
     enterFs();
     lockWake();
-    if(trapCount < 40){                                      // 터치 순간에 쌓은 기록만 '진짜'로 인정돼요 (처음엔 8겹, 이후 터치마다 1겹)
-      var n = trapCount < 8 ? 8 - trapCount : 1;
-      while(n-- > 0) pushTrap();
+    var nowG = Date.now();
+    if(curN < TRAP_MAX && nowG - lastGesturePush > 300){      // 터치 순간에 쌓은 기록만 '진짜'로 인정돼서, 터치할 때마다 한 겹씩 더 쌓아요
+      lastGesturePush = nowG; pushTrap();
     }
   }
   ['pointerup', 'touchend', 'click'].forEach(function(t){ document.addEventListener(t, onGesture, true); });
@@ -2556,6 +2562,7 @@ document.getElementById('addrInput').addEventListener('keydown', e => {
   function exitKiosk(){
     active = false;
     clearTimeout(idleT);
+    try{ if(wk) wk.terminate(); }catch(_){}
     overlay.classList.remove('show');
     try{
       var ex = document.exitFullscreen || document.webkitExitFullscreen;
@@ -2572,6 +2579,53 @@ document.getElementById('addrInput').addEventListener('keydown', e => {
     document.body.appendChild(t);
     setTimeout(function(){ if(t.parentNode) t.parentNode.removeChild(t); }, 4000);
   }
+
+
+  /* ---------- 고장 나서 멈추면 자동 새로고침 ----------
+     가만히 놔둔 것(1분 복귀)과는 따로예요. 아래 경우에만 새로고침해요.
+     1) 화면이 10초 넘게 완전히 먹통일 때 (별도 감시 일꾼이 알아채고 서비스 워커가 새로고침시켜요)
+     2) 「실시간 조회 중」이 2분 넘게 끝나지 않을 때
+     3) 뒤로가기 등으로 이전 화면이 그대로 되살아났을 때
+     무한 새로고침 방지: 1분에 3번까지만 해요. */
+  var WD_MS = 10000, LOAD_MS = 120000, wk = null;
+
+  function safeReload(){
+    try{
+      var k = 'dd_kiosk_reloads', now = Date.now();
+      var arr = JSON.parse(sessionStorage.getItem(k) || '[]').filter(function(t){ return now - t < 60000; });
+      if(arr.length >= 3) return;
+      arr.push(now); sessionStorage.setItem(k, JSON.stringify(arr));
+    }catch(_){}
+    reloading = true;
+    location.reload();
+  }
+
+  try{
+    var src =
+      "var last=Date.now(),hidden=false;" +
+      "onmessage=function(e){var d=e.data; if(d==='hidden')hidden=true; else if(d==='visible')hidden=false; last=Date.now();};" +
+      "setInterval(function(){" +
+      "  if(hidden||Date.now()-last<" + WD_MS + ")return;" +
+      "  last=Date.now(); postMessage('stuck');" +
+      "  try{navigator.serviceWorker.ready.then(function(r){if(r.active)r.active.postMessage({type:'stuck'});});}catch(_){}" +
+      "},2000);";
+    wk = new Worker(URL.createObjectURL(new Blob([src], {type: 'text/javascript'})));
+    wk.onmessage = function(){ if(active) safeReload(); };      // 먹통에서 풀려났다면 직접 새로고침
+    setInterval(function(){ if(active) wk.postMessage('beat'); }, 1000);
+    document.addEventListener('visibilitychange', function(){ wk.postMessage(document.visibilityState === 'visible' ? 'visible' : 'hidden'); });
+  }catch(_){ wk = null; }                                      // 지원 안 되면 그냥 넘어가요
+
+  var loadSince = 0;
+  setInterval(function(){
+    if(!active) return;
+    var lw = $k('loadingWrap');
+    if(lw && lw.classList.contains('active')){
+      if(!loadSince) loadSince = Date.now();
+      else if(Date.now() - loadSince > LOAD_MS){ loadSince = 0; safeReload(); }
+    }else{ loadSince = 0; }
+  }, 5000);
+
+  window.addEventListener('pageshow', function(e){ if(active && e.persisted) safeReload(); });
 
   lockWake();
 })();
